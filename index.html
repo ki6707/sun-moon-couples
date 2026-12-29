@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sun &amp; Moon</title>
+<style>
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: #14163a; color: #f7f4ff; font: 16px/1.5 system-ui, sans-serif; text-align: center; }
+  main { min-height: 100vh; max-width: 420px; margin: auto; padding: 24px; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 16px; }
+  h1, p { margin: 0; }
+  form { display: flex; flex-direction: column; gap: 10px; width: 100%; }
+  input, button { font: inherit; border: 0; border-radius: 14px; padding: 14px; }
+  input { text-align: center; background: #23265a; color: inherit; }
+  button { cursor: pointer; font-weight: 700; color: #14163a; }
+  .sun { background: #ffb84d; width: 100%; }
+  .moon { background: #b9c6ff; }
+  #tap { width: min(70vw, 270px); aspect-ratio: 1; padding: 0; border-radius: 50%; background: none; box-shadow: 0 0 60px #ffb84d66; }
+  #tap svg { width: 100%; display: block; }
+  #tap:active { transform: scale(.93); }
+  #tap.received { animation: pulse .6s ease-in-out 4; }
+  @keyframes pulse { 50% { transform: scale(1.12); box-shadow: 0 0 100px #ff7aa8; } }
+  .dim { color: #a5a6c9; font-size: .9rem; overflow-wrap: anywhere; }
+  .link { background: none; color: #a5a6c9; text-decoration: underline; font-weight: 400; }
+</style>
+</head>
+<body>
+<main id="setup" hidden>
+  <h1>Who are you?</h1>
+  <button id="be-sun" class="sun">☀️ I am the Sun (new pair)</button>
+  <form id="join">
+    <input id="join-code" placeholder="Sun's code" maxlength="12" autocapitalize="none" autocomplete="off" required>
+    <button class="moon">🌙 I am the Moon</button>
+  </form>
+</main>
+
+<main id="home" hidden>
+  <h1 id="who"></h1>
+  <button id="tap" aria-label="Send a tap to your partner">
+    <svg viewBox="0 0 200 200"><circle cx="100" cy="100" r="100" fill="#23265a"/><path d="M100 40a60 60 0 0 0 0 120z" fill="#ffb84d"/><path d="M100 40a60 60 0 0 1 0 120a75 75 0 0 0 0-120z" fill="#b9c6ff"/><g stroke="#ffb84d" stroke-width="8" stroke-linecap="round"><path d="M28 100H14M50 50L40 40M50 150l-10 10"/></g></svg>
+  </button>
+  <p id="status" role="status"></p>
+  <p id="conn" class="dim"></p>
+  <button id="test" class="moon">Test vibration and sound</button>
+  <p class="dim">Pair code: <strong id="code"></strong></p>
+  <p class="dim">For alerts when this page is closed, install the free <strong>ntfy</strong> app and subscribe to:<br><strong id="topic"></strong></p>
+  <button id="reset" class="link">Change role</button>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const NAMES = { sun: '☀️ Sun', moon: '🌙 Moon' };
+const topic = (code, role) => `sunmoon-${code}-${role}`; // each person's inbox
+let me = null, inbox = null, lastSent = 0;
+try { me = JSON.parse(localStorage.getItem('me')); } catch {}
+const say = (text) => { $('status').textContent = text; };
+
+const PATTERN = [500, 150, 500, 150, 800];
+let audio = null;
+// Browsers allow sound only after the page has been touched
+document.addEventListener('click', () => {
+  const Audio = window.AudioContext || window.webkitAudioContext;
+  if (Audio) { audio ||= new Audio(); audio.resume(); }
+});
+function chime() {
+  if (!audio) return;
+  [0, 0.25, 0.5].forEach((delay) => {
+    const tone = audio.createOscillator();
+    tone.frequency.value = 880;
+    tone.connect(audio.destination);
+    tone.start(audio.currentTime + delay);
+    tone.stop(audio.currentTime + delay + 0.15);
+  });
+}
+
+function start() {
+  $('setup').hidden = !!me;
+  $('home').hidden = !me;
+  if (!me) return;
+  $('who').textContent = `You are the ${NAMES[me.role]}`;
+  $('code').textContent = me.code;
+  $('topic').textContent = topic(me.code, me.role);
+
+  // Listen for the partner's taps while this page is open
+  inbox = new EventSource(`https://ntfy.sh/${topic(me.code, me.role)}/sse`);
+  inbox.onopen = () => { $("conn").textContent = "Connected. Press the logo."; };
+  inbox.onerror = () => { $("conn").textContent = "Reconnecting…"; };
+  inbox.onmessage = (event) => {
+    const data = JSON.parse(event.data);
+    if (data.event !== 'message') return;
+    navigator.vibrate?.(PATTERN);
+    chime();
+    say(data.message);
+    $('tap').classList.remove('received');
+    void $('tap').offsetWidth; // restart animation
+    $('tap').classList.add('received');
+  };
+}
+
+function choose(role, code) {
+  me = { role, code };
+  try { localStorage.setItem('me', JSON.stringify(me)); } catch {}
+  start();
+}
+
+$('be-sun').onclick = () => {
+  const letters = 'abcdefghjkmnpqrstuvwxyz23456789';
+  choose('sun', [...crypto.getRandomValues(new Uint8Array(12))].map((n) => letters[n % letters.length]).join(''));
+};
+$('join').onsubmit = (event) => {
+  event.preventDefault();
+  const code = $('join-code').value.trim().toLowerCase();
+  if (/^[a-z0-9]{12}$/.test(code)) choose('moon', code);
+  else alert('The code has 12 letters and numbers.');
+};
+$('tap').onclick = async () => {
+  if (Date.now() - lastSent < 3000) return say('Wait a moment');
+  lastSent = Date.now();
+  navigator.vibrate?.(60);
+  say('Sending…');
+  const other = me.role === 'sun' ? 'moon' : 'sun';
+  const query = new URLSearchParams({ title: 'Sun & Moon', priority: '5' });
+  try {
+    const response = await fetch(`https://ntfy.sh/${topic(me.code, other)}?${query}`,
+      { method: 'POST', body: `Your ${NAMES[me.role]} is thinking of you 💞` });
+    say(response.ok ? 'Sent 💛' : response.status === 429 ? 'Sending limit reached. Try later.' : 'Could not send.');
+  } catch {
+    say('Could not send. Check your internet.');
+  }
+};
+$('test').onclick = () => {
+  setTimeout(chime, 100);
+  if (!navigator.vibrate) return say('This browser cannot vibrate from a web page (all iPhones). Use the ntfy app.');
+  navigator.vibrate(PATTERN);
+  say('Vibration requested. If you felt nothing, check Silent, Do Not Disturb and vibration settings.');
+};
+$('reset').onclick = () => {
+  if (!confirm('Leave this pair on this phone?')) return;
+  try { localStorage.removeItem('me'); } catch {}
+  inbox?.close();
+  location.reload();
+};
+start();
+</script>
+</body>
+</html>
