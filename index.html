@@ -30,7 +30,7 @@
   <h1>Who are you?</h1>
   <button id="be-sun" class="sun">☀️ I am the Sun (new pair)</button>
   <form id="join">
-    <input id="join-code" placeholder="Sun's code" maxlength="12" autocapitalize="none" autocomplete="off" required>
+    <input id="join-code" placeholder="Sun's code" autocapitalize="none" autocomplete="off" required>
     <button class="moon">🌙 I am the Moon</button>
   </form>
 </main>
@@ -42,8 +42,10 @@
   </button>
   <p id="status" role="status"></p>
   <p id="conn" class="dim"></p>
+  <p id="partner" class="dim"></p>
   <button id="test" class="moon">Test vibration and sound</button>
   <p class="dim">Pair code: <strong id="code"></strong></p>
+  <button id="copy" class="link">Copy code</button>
   <p class="dim">For alerts when this page is closed, install the free <strong>ntfy</strong> app and subscribe to:<br><strong id="topic"></strong></p>
   <button id="reset" class="link">Change role</button>
 </main>
@@ -54,6 +56,7 @@ const NAMES = { sun: '☀️ Sun', moon: '🌙 Moon' };
 const topic = (code, role) => `sunmoon-${code}-${role}`; // each person's inbox
 let me = null, inbox = null, lastSent = 0;
 try { me = JSON.parse(localStorage.getItem('me')); } catch {}
+if (!me || !NAMES[me.role] || !/^[a-z0-9]{12}$/.test(me.code)) me = null; // ignore damaged saved data
 const say = (text) => { $('status').textContent = text; };
 
 const PATTERN = [500, 150, 500, 150, 800];
@@ -82,13 +85,51 @@ function start() {
   $('code').textContent = me.code;
   $('topic').textContent = topic(me.code, me.role);
 
-  // Listen for the partner's taps while this page is open
-  inbox = new EventSource(`https://ntfy.sh/${topic(me.code, me.role)}/sse`);
-  inbox.onopen = () => { $("conn").textContent = "Connected. Press the logo."; };
-  inbox.onerror = () => { $("conn").textContent = "Reconnecting…"; };
+  $('partner').textContent = 'Waiting for your partner to open the app…';
+  listen();
+}
+
+const HELP = 'Cannot reach ntfy.sh. Switch between Wi-Fi and mobile data, or turn off VPN, ad blocker or Private DNS.';
+const otherRole = () => (me.role === 'sun' ? 'moon' : 'sun');
+const seen = new Set();
+let since = '10m', retry = null;
+
+// Publish to the partner's inbox
+function send(message, priority, tag) {
+  const query = new URLSearchParams({ title: 'Sun & Moon', priority });
+  if (tag) query.set('tags', tag);
+  const options = { method: 'POST', body: message };
+  if (AbortSignal.timeout) options.signal = AbortSignal.timeout(10000); // never hang on "Sending…"
+  return fetch(`https://ntfy.sh/${topic(me.code, otherRole())}?${query}`, options);
+}
+// "hello" asks whether the partner is there; "here" answers. Priority 1 is silent in the ntfy app.
+const greet = (tag) => send(`${NAMES[me.role]} is connected`, '1', tag).catch(() => {});
+
+// Listen for the partner while this page is open
+function listen() {
+  clearTimeout(retry);
+  inbox?.close();
+  $('conn').textContent = 'Connecting…';
+  // "since" also fetches taps sent while the page was closed or asleep
+  inbox = new EventSource(`https://ntfy.sh/${topic(me.code, me.role)}/sse?since=${since}`);
+  let greeted = false;
+  inbox.onopen = () => {
+    $('conn').textContent = 'Connected to the server.';
+    if (!greeted) { greeted = true; greet('hello'); }
+  };
+  inbox.onerror = () => {
+    $('conn').textContent = HELP + ' Retrying…';
+    // A closed stream never reconnects by itself
+    if (inbox.readyState === EventSource.CLOSED) retry = setTimeout(listen, 15000);
+  };
   inbox.onmessage = (event) => {
     const data = JSON.parse(event.data);
-    if (data.event !== 'message') return;
+    if (data.event !== 'message' || seen.has(data.id)) return;
+    seen.add(data.id);
+    since = data.id;
+    $('partner').textContent = `${NAMES[otherRole()]} has connected 💞`;
+    if (data.tags?.includes('hello')) return greet('here');
+    if (data.tags?.includes('here')) return;
     navigator.vibrate?.(PATTERN);
     chime();
     say(data.message);
@@ -97,6 +138,10 @@ function start() {
     $('tap').classList.add('received');
   };
 }
+// Phones pause background pages, so reconnect on return
+const resume = () => { if (me && !document.hidden) listen(); };
+document.addEventListener('visibilitychange', resume);
+window.addEventListener('online', resume);
 
 function choose(role, code) {
   me = { role, code };
@@ -110,7 +155,7 @@ $('be-sun').onclick = () => {
 };
 $('join').onsubmit = (event) => {
   event.preventDefault();
-  const code = $('join-code').value.trim().toLowerCase();
+  const code = $('join-code').value.toLowerCase().replace(/[^a-z0-9]/g, ''); // tolerate spaces from pasting
   if (/^[a-z0-9]{12}$/.test(code)) choose('moon', code);
   else alert('The code has 12 letters and numbers.');
 };
@@ -119,15 +164,18 @@ $('tap').onclick = async () => {
   lastSent = Date.now();
   navigator.vibrate?.(60);
   say('Sending…');
-  const other = me.role === 'sun' ? 'moon' : 'sun';
-  const query = new URLSearchParams({ title: 'Sun & Moon', priority: '5' });
   try {
-    const response = await fetch(`https://ntfy.sh/${topic(me.code, other)}?${query}`,
-      { method: 'POST', body: `Your ${NAMES[me.role]} is thinking of you 💞` });
-    say(response.ok ? 'Sent 💛' : response.status === 429 ? 'Sending limit reached. Try later.' : 'Could not send.');
+    const response = await send(`Your ${NAMES[me.role]} is thinking of you 💞`, '5');
+    if (!response.ok) lastSent = 0;
+    say(response.ok ? 'Sent 💛' : response.status === 429 ? 'Sending limit reached. Try later.' : `Could not send (error ${response.status}).`);
   } catch {
-    say('Could not send. Check your internet.');
+    lastSent = 0;
+    say('Could not send. ' + HELP);
   }
+};
+$('copy').onclick = async () => {
+  try { await navigator.clipboard.writeText(me.code); say('Code copied'); }
+  catch { say('Press and hold the code to copy it.'); }
 };
 $('test').onclick = () => {
   setTimeout(chime, 100);
